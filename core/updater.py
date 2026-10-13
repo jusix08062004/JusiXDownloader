@@ -3,7 +3,7 @@ import json
 from PyQt6.QtCore import QObject, QUrl, pyqtSignal
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply, QSslSocket
 
-CURRENT_VERSION = "1.2.6"
+CURRENT_VERSION = "1.2.7"
 
 # Replace with your actual GitHub repository ("owner/repo") when you publish.
 # The updater calls the GitHub Releases API to find the latest tag.

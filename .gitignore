@@ -23,3 +23,6 @@ Thumbs.db
 # Project specific
 *.log
 *.tmp
+
+# Inits
+*\__init__.py
