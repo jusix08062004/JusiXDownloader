@@ -9,7 +9,7 @@ A modern cross-platform desktop video and audio downloader for YouTube and hundr
 - 🎬 **Video & Audio Downloads** from YouTube, Instagram, X/Twitter, TikTok, and other platforms supported by `yt-dlp`
 - 📊 **Smart Format Inspector** — fetch available streams with video metadata, thumbnail preview, codec family, and file size, or use quick quality presets (144p–8K, MP4/MKV, MP3/M4A/Opus)
 - 🎨 **4 Polished Themes** (`Fusion Light`, `Fusion Dark`, `Windows 11 Light`, `Windows 11 Dark`) with Windows dark titlebar support and theme-aware SVG icons
-- 🌍 **7 Languages** — English, Russian (`Русский`), Uzbek (`O'zbek`), Turkmen (`Türkmençe`), Turkish (`Türkçe`), Kazakh (`Қазақша`), and Ukrainian (`Українська`)
+- 🌍 **10 Languages** — English, Russian (`Русский`), Uzbek (`O'zbek`), Turkmen (`Türkmençe`), Turkish (`Türkçe`), Kazakh (`Қазақша`), Azerbaijani (`Azərbaycanca`), Kyrgyz (`Кыргызча`), German (`Deutsch`), and Spanish (`Español`)
 - 🧩 **Automatic FFmpeg Manager** — automatically detects `ffmpeg` in `PATH`, local app storage, or bundled directory; offers one-click download/extraction and removal without touching system environment variables
 - 📈 **Live Download Progress** — real-time progress bar, download speed, ETA, and speed limit control
 - 🔔 **System Tray Integration** — minimize to tray, themed tray menu with icons, live progress tooltip, and completion notifications
@@ -78,7 +78,7 @@ JusiXDownloader/
 ├── utils/                  # Utilities
 │   ├── format_parser.py    # Async format & thumbnail fetcher
 │   ├── helpers.py          # Theme palettes, QSS, DWM titlebar, paths
-│   └── i18n.py             # Localization (ru, en, uz, tk, tr, kk, uk)
+│   └── i18n.py             # Localization (ru, en, uz, tk, tr, kk, az, ky, de, es)
 ├── images/                 # App icons and theme-aware SVG icons
 └── tests/                  # Unit and GUI smoke tests
 ```

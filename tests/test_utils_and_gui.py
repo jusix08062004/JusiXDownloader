@@ -135,8 +135,8 @@ class TestGuiSmoke(unittest.TestCase):
         win._cancel_download()
         self.assertEqual(win._status_lbl.text(), i18n.t("status_cancelled"))
 
-        # Retranslate to Turkmen, Uzbek, and English
-        for lang_code in ("tk", "uz", "en", "tr", "kk", "uk"):
+        # Retranslate across supported languages
+        for lang_code in ("tk", "uz", "en", "tr", "kk", "az", "ky", "de", "es"):
             i18n.set_language(lang_code)
             win.retranslate_ui()
             self.assertEqual(win._download_btn.text(), i18n.t("download"))
