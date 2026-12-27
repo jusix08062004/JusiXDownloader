@@ -16,8 +16,8 @@ class ConfigManager:
         "speed_limit_kb":      0,
     }
 
-    def __init__(self) -> None:
-        self._s = QSettings(
+    def __init__(self, settings: QSettings | None = None) -> None:
+        self._s = settings or QSettings(
             QSettings.Format.IniFormat,
             QSettings.Scope.UserScope,
             "JusiX",
@@ -34,13 +34,16 @@ class ConfigManager:
     # -- download path ---------------------------------------------------
 
     def get_download_path(self) -> str:
-        path = str(self._get("download_path"))
+        path = os.path.normpath(str(self._get("download_path")))
         if not os.path.isdir(path):
-            path = self._DEFAULTS["download_path"]
+            fallback = os.path.normpath(self._DEFAULTS["download_path"])
+            os.makedirs(fallback, exist_ok=True)
+            return fallback
         return path
 
     def set_download_path(self, path: str) -> None:
-        self._set("download_path", path)
+        if path and os.path.isdir(path):
+            self._set("download_path", os.path.normpath(path))
 
     # -- theme -----------------------------------------------------------
 

@@ -1,13 +1,15 @@
 import json
+import re
 
 from PyQt6.QtCore import QObject, QUrl, pyqtSignal
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkRequest, QNetworkReply, QSslSocket
 
-CURRENT_VERSION = "1.2.7"
+from utils.i18n import t
 
-# Replace with your actual GitHub repository ("owner/repo") when you publish.
-# The updater calls the GitHub Releases API to find the latest tag.
-GITHUB_REPO = "JusiX/JusiXDownloader"
+CURRENT_VERSION = "1.3.0"
+
+# GitHub repository ("owner/repo") used by the Releases API update checker.
+GITHUB_REPO = "jusix08062004/JusiXDownloader"
 
 
 class Updater(QObject):
@@ -38,7 +40,7 @@ class Updater(QObject):
     def check_app_update(self) -> None:
         """Checks GitHub Releases for a newer app version (non-blocking)."""
         if not QSslSocket.supportsSsl():
-            self.check_failed.emit("SSL not available")
+            self.check_failed.emit(t("update_ssl_unavailable"))
             return
         url = QUrl(f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest")
         request = QNetworkRequest(url)
@@ -46,10 +48,10 @@ class Updater(QObject):
             QNetworkRequest.KnownHeaders.UserAgentHeader,
             "JusiXDownloader-UpdateChecker",
         )
+        request.setRawHeader(b"Accept", b"application/vnd.github+json")
         request.setTransferTimeout(10_000)
         reply = self._nam.get(request)
-        reply.sslErrors.connect(reply.ignoreSslErrors)
-        reply.finished.connect(lambda: self._on_app_reply(reply))
+        reply.finished.connect(lambda r=reply: self._on_app_reply(r))
 
     def check_ytdlp_update(self) -> None:
         """Checks PyPI for a newer yt-dlp (non-blocking, fails silently)."""
@@ -63,8 +65,7 @@ class Updater(QObject):
         )
         request.setTransferTimeout(10_000)
         reply = self._nam.get(request)
-        reply.sslErrors.connect(reply.ignoreSslErrors)
-        reply.finished.connect(lambda: self._on_ytdlp_reply(reply))
+        reply.finished.connect(lambda r=reply: self._on_ytdlp_reply(r))
 
     # ------------------------------------------------------------------
     # Private slots
@@ -73,19 +74,22 @@ class Updater(QObject):
     def _on_app_reply(self, reply: QNetworkReply) -> None:
         reply.deleteLater()
         if reply.error() != QNetworkReply.NetworkError.NoError:
-            self.check_failed.emit(f"Ошибка сети: {reply.errorString()}")
+            self.check_failed.emit(t("update_net_error", reply.errorString()))
             return
 
         try:
             data = json.loads(reply.readAll().data().decode("utf-8"))
-            latest: str = data.get("tag_name", "").lstrip("v")
-            html_url: str = data.get("html_url", "")
+            latest: str = (data.get("tag_name") or "").lstrip("vV").strip()
+            html_url: str = data.get("html_url") or ""
+            if not latest:
+                self.check_failed.emit(t("update_parse_error", "empty tag_name"))
+                return
             if self._version_gt(latest, CURRENT_VERSION):
                 self.update_available.emit(latest, html_url)
             else:
                 self.up_to_date.emit(CURRENT_VERSION)
         except Exception as exc:
-            self.check_failed.emit(f"Ошибка разбора ответа: {exc}")
+            self.check_failed.emit(t("update_parse_error", str(exc)))
 
     def _on_ytdlp_reply(self, reply: QNetworkReply) -> None:
         reply.deleteLater()
@@ -106,9 +110,14 @@ class Updater(QObject):
 
     @staticmethod
     def _version_gt(v1: str, v2: str) -> bool:
-        def to_tuple(v: str):
-            try:
-                return tuple(int(x) for x in v.split("."))
-            except ValueError:
-                return (0,)
+        def to_tuple(v: str) -> tuple[int, ...]:
+            parts: list[int] = []
+            for segment in v.strip().lstrip("vV").split("."):
+                m = re.match(r"(\d+)", segment)
+                if m:
+                    parts.append(int(m.group(1)))
+                else:
+                    parts.append(0)
+            return tuple(parts) or (0,)
+
         return to_tuple(v1) > to_tuple(v2)

@@ -1,11 +1,10 @@
 import os
 import sys
-import subprocess
 
-from PyQt6.QtGui import QPalette, QColor
+from PyQt6.QtGui import QColor, QPalette
 from PyQt6.QtWidgets import QStyleFactory
 
-# Display name → Qt style factory name
+# Display name -> Qt style factory name
 THEME_MAP: dict[str, str] = {
     "Fusion Light":      "Fusion",
     "Fusion Dark":       "Fusion",
@@ -15,13 +14,100 @@ THEME_MAP: dict[str, str] = {
 
 _DARK_THEMES = {"Fusion Dark", "Windows 11 Dark"}
 
+_THEME_TOKENS: dict[str, dict[str, str]] = {
+    "Fusion Light": {
+        "bg":           "#F3F5F8",
+        "surface":      "#FFFFFF",
+        "control":      "#FFFFFF",
+        "control_alt":  "#EAEEF4",
+        "hover":        "#E6ECF5",
+        "pressed":      "#D8E2F0",
+        "border":       "#D4DCE6",
+        "border_focus": "#2563EB",
+        "text":         "#1E293B",
+        "subtext":      "#64748B",
+        "muted":        "#94A3B8",
+        "accent":       "#2563EB",
+        "accent_hover": "#1D4ED8",
+        "accent_press": "#1E40AF",
+        "status_bg":    "#EAEFF5",
+        "disabled_bg":  "#E9EDF2",
+        "disabled_fg":  "#94A3B8",
+        "chevron_kind": "light",
+    },
+    "Fusion Dark": {
+        "bg":           "#181B24",
+        "surface":      "#212532",
+        "control":      "#272C3B",
+        "control_alt":  "#2D3344",
+        "hover":        "#343B4F",
+        "pressed":      "#1E222E",
+        "border":       "#383F54",
+        "border_focus": "#60A5FA",
+        "text":         "#E2E8F0",
+        "subtext":      "#94A3B8",
+        "muted":        "#64748B",
+        "accent":       "#3B82F6",
+        "accent_hover": "#2563EB",
+        "accent_press": "#1D4ED8",
+        "status_bg":    "#13161E",
+        "disabled_bg":  "#1D212C",
+        "disabled_fg":  "#5C667D",
+        "chevron_kind": "dark",
+    },
+    "Windows 11 Light": {
+        "bg":           "#F3F3F3",
+        "surface":      "#FFFFFF",
+        "control":      "#FBFBFB",
+        "control_alt":  "#EAEAEA",
+        "hover":        "#EBEBEB",
+        "pressed":      "#DCDCDC",
+        "border":       "#D9D9D9",
+        "border_focus": "#0067C0",
+        "text":         "#1A1A1A",
+        "subtext":      "#5C5C5C",
+        "muted":        "#8A8A8A",
+        "accent":       "#0067C0",
+        "accent_hover": "#0058A5",
+        "accent_press": "#00498A",
+        "status_bg":    "#ECECEC",
+        "disabled_bg":  "#EAEAEA",
+        "disabled_fg":  "#9B9B9B",
+        "chevron_kind": "light",
+    },
+    "Windows 11 Dark": {
+        "bg":           "#1E1E1E",
+        "surface":      "#252526",
+        "control":      "#2D2D30",
+        "control_alt":  "#333337",
+        "hover":        "#3A3A3E",
+        "pressed":      "#1A1A1C",
+        "border":       "#3F3F46",
+        "border_focus": "#0D6EFD",
+        "text":         "#E4E4E4",
+        "subtext":      "#A6A6A6",
+        "muted":        "#767676",
+        "accent":       "#0D6EFD",
+        "accent_hover": "#0B5ED7",
+        "accent_press": "#0A58CA",
+        "status_bg":    "#171717",
+        "disabled_bg":  "#202022",
+        "disabled_fg":  "#666666",
+        "chevron_kind": "dark",
+    },
+}
+
 
 def is_dark_theme(theme_name: str) -> bool:
     return theme_name in _DARK_THEMES
 
 
+def get_theme_tokens(theme_name: str) -> dict[str, str]:
+    return _THEME_TOKENS.get(theme_name, _THEME_TOKENS["Fusion Light"])
+
+
 def get_resource_path(relative_path: str) -> str:
-    if hasattr(sys, '_MEIPASS'):
+    if hasattr(sys, "_MEIPASS"):
         return os.path.join(sys._MEIPASS, relative_path)
     project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(project_root, relative_path)
@@ -35,13 +121,51 @@ def icon_path(base_name: str, theme_name: str) -> str:
     return get_resource_path(f"images/{base_name}.svg")
 
 
-def check_ffmpeg() -> bool:
+def _qss_path(relative_path: str) -> str:
+    return get_resource_path(relative_path).replace("\\", "/")
+
+
+def get_ssl_context():
+    """Return an SSLContext backed by certifi CA bundle when available."""
+    import ssl
     try:
-        cmd = ['where', 'ffmpeg'] if sys.platform == 'win32' else ['which', 'ffmpeg']
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
-        return result.returncode == 0
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
     except Exception:
-        return False
+        return ssl.create_default_context()
+
+
+def get_ffmpeg_path() -> str:
+    """Return full path to ffmpeg executable (system PATH, local, or bundled), or ''."""
+    from core.ffmpeg_manager import detect_ffmpeg
+    found, _source, path = detect_ffmpeg()
+    return path if found else ""
+
+
+def check_ffmpeg() -> bool:
+    return bool(get_ffmpeg_path())
+
+
+def apply_window_titlebar_theme(widget, theme_name: str) -> None:
+    """Apply dark or light native Windows titlebar via DWM when supported."""
+    if sys.platform != "win32" or widget is None:
+        return
+    try:
+        import ctypes
+        hwnd = int(widget.winId())
+        if not hwnd:
+            return
+        dark = ctypes.c_int(1 if is_dark_theme(theme_name) else 0)
+        dwmapi = ctypes.windll.dwmapi
+        for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (Win11 / Win10)
+            dwmapi.DwmSetWindowAttribute(
+                ctypes.c_void_p(hwnd),
+                ctypes.c_uint(attr),
+                ctypes.byref(dark),
+                ctypes.sizeof(dark),
+            )
+    except Exception:
+        pass
 
 
 def apply_theme(app, theme_name: str) -> None:
@@ -52,346 +176,347 @@ def apply_theme(app, theme_name: str) -> None:
     if style:
         app.setStyle(style)
 
-    palette_fn = {
-        "Fusion Light":     _palette_fusion_light,
-        "Fusion Dark":      _palette_fusion_dark,
-        "Windows 11 Light": _palette_win11_light,
-        "Windows 11 Dark":  _palette_win11_dark,
-    }.get(theme_name)
+    tokens = get_theme_tokens(theme_name)
+    app.setPalette(_build_palette(tokens, is_dark_theme(theme_name)))
+    app.setStyleSheet(_build_qss(tokens))
 
-    if palette_fn:
-        app.setPalette(palette_fn())
-    else:
-        app.setPalette(app.style().standardPalette())
-
-    # Windows 11 Dark gets a full QSS for a polished dark look.
-    # All other themes clear any leftover QSS.
-    if theme_name == "Windows 11 Dark":
-        app.setStyleSheet(_WIN11_DARK_QSS)
-    else:
-        app.setStyleSheet("")
+    for widget in app.topLevelWidgets():
+        apply_window_titlebar_theme(widget, theme_name)
 
 
-# ---------------------------------------------------------------------------
-# Palettes
-# ---------------------------------------------------------------------------
-
-def _palette_fusion_light() -> QPalette:
-    """Clean modern light — cobalt-blue accent, neutral grays."""
+def _build_palette(tk: dict[str, str], dark: bool) -> QPalette:
     p = QPalette()
-    accent = QColor(0, 103, 192)
-    p.setColor(QPalette.ColorRole.Window,          QColor(240, 240, 240))
-    p.setColor(QPalette.ColorRole.WindowText,      QColor(15,  15,  15))
-    p.setColor(QPalette.ColorRole.Base,            QColor(255, 255, 255))
-    p.setColor(QPalette.ColorRole.AlternateBase,   QColor(245, 245, 248))
-    p.setColor(QPalette.ColorRole.ToolTipBase,     QColor(255, 255, 220))
-    p.setColor(QPalette.ColorRole.ToolTipText,     QColor(15,  15,  15))
-    p.setColor(QPalette.ColorRole.Text,            QColor(15,  15,  15))
-    p.setColor(QPalette.ColorRole.Button,          QColor(225, 225, 225))
-    p.setColor(QPalette.ColorRole.ButtonText,      QColor(15,  15,  15))
-    p.setColor(QPalette.ColorRole.BrightText,      QColor(200, 0,   0))
-    p.setColor(QPalette.ColorRole.Link,            accent)
-    p.setColor(QPalette.ColorRole.Highlight,       accent)
-    p.setColor(QPalette.ColorRole.HighlightedText, QColor(255, 255, 255))
-    dim = QColor(160, 160, 160)
-    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText,      dim)
-    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text,            dim)
-    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText,      dim)
-    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Highlight,       QColor(200, 200, 200))
-    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.HighlightedText, dim)
-    return p
+    bg = QColor(tk["bg"])
+    surface = QColor(tk["surface"])
+    control = QColor(tk["control"])
+    text = QColor(tk["text"])
+    accent = QColor(tk["accent"])
+    dim = QColor(tk["disabled_fg"])
 
-
-def _palette_fusion_dark() -> QPalette:
-    """Deep blue-gray dark — Catppuccin Mocha-inspired."""
-    p = QPalette()
-    accent  = QColor(137, 180, 250)
-    text    = QColor(205, 214, 244)
-    base    = QColor(24,  24,  37)
-    mantle  = QColor(30,  30,  46)
-    surface = QColor(49,  50,  68)
-    p.setColor(QPalette.ColorRole.Window,          mantle)
+    p.setColor(QPalette.ColorRole.Window,          bg)
     p.setColor(QPalette.ColorRole.WindowText,      text)
-    p.setColor(QPalette.ColorRole.Base,            base)
-    p.setColor(QPalette.ColorRole.AlternateBase,   mantle)
-    p.setColor(QPalette.ColorRole.ToolTipBase,     base)
+    p.setColor(QPalette.ColorRole.Base,            surface)
+    p.setColor(QPalette.ColorRole.AlternateBase,   QColor(tk["control_alt"]))
+    p.setColor(QPalette.ColorRole.ToolTipBase,     surface)
     p.setColor(QPalette.ColorRole.ToolTipText,     text)
     p.setColor(QPalette.ColorRole.Text,            text)
-    p.setColor(QPalette.ColorRole.Button,          surface)
+    p.setColor(QPalette.ColorRole.Button,          control)
     p.setColor(QPalette.ColorRole.ButtonText,      text)
-    p.setColor(QPalette.ColorRole.BrightText,      QColor(243, 139, 168))
+    p.setColor(QPalette.ColorRole.BrightText,      QColor("#F87171" if dark else "#DC2626"))
     p.setColor(QPalette.ColorRole.Link,            accent)
     p.setColor(QPalette.ColorRole.Highlight,       accent)
-    p.setColor(QPalette.ColorRole.HighlightedText, base)
-    dim = QColor(108, 112, 134)
+    p.setColor(QPalette.ColorRole.HighlightedText, QColor("#FFFFFF"))
+    p.setColor(QPalette.ColorRole.Mid,             QColor(tk["border"]))
+
     p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText,      dim)
     p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text,            dim)
     p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText,      dim)
-    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Highlight,       QColor(69, 71, 90))
+    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Highlight,       QColor(tk["border"]))
     p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.HighlightedText, dim)
     return p
 
 
-def _palette_win11_light() -> QPalette:
-    """Windows 11 light — mica cool-white, Microsoft blue accent."""
-    p = QPalette()
-    accent = QColor(0, 103, 192)
-    p.setColor(QPalette.ColorRole.Window,          QColor(243, 243, 243))
-    p.setColor(QPalette.ColorRole.WindowText,      QColor(26,  26,  26))
-    p.setColor(QPalette.ColorRole.Base,            QColor(255, 255, 255))
-    p.setColor(QPalette.ColorRole.AlternateBase,   QColor(248, 248, 248))
-    p.setColor(QPalette.ColorRole.ToolTipBase,     QColor(255, 255, 220))
-    p.setColor(QPalette.ColorRole.ToolTipText,     QColor(26,  26,  26))
-    p.setColor(QPalette.ColorRole.Text,            QColor(26,  26,  26))
-    p.setColor(QPalette.ColorRole.Button,          QColor(231, 231, 231))
-    p.setColor(QPalette.ColorRole.ButtonText,      QColor(26,  26,  26))
-    p.setColor(QPalette.ColorRole.BrightText,      QColor(196, 43,  28))
-    p.setColor(QPalette.ColorRole.Link,            accent)
-    p.setColor(QPalette.ColorRole.Highlight,       accent)
-    p.setColor(QPalette.ColorRole.HighlightedText, QColor(255, 255, 255))
-    dim = QColor(160, 160, 160)
-    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText,      dim)
-    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text,            dim)
-    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText,      dim)
-    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Highlight,       QColor(200, 200, 200))
-    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.HighlightedText, dim)
-    return p
+def _build_qss(tk: dict[str, str]) -> str:
+    chev_kind = tk["chevron_kind"]
+    chev_down = _qss_path(f"images/chevron-down-{chev_kind}.svg")
+    chev_up = _qss_path(f"images/chevron-up-{chev_kind}.svg")
+    check_icon = _qss_path("images/check-white.svg")
 
-
-def _palette_win11_dark() -> QPalette:
-    """Windows 11 dark — mica-like dark surface, blue accent."""
-    p = QPalette()
-    accent = QColor(13, 110, 253)
-    text   = QColor(224, 224, 224)
-    p.setColor(QPalette.ColorRole.Window,          QColor(30,  30,  30))
-    p.setColor(QPalette.ColorRole.WindowText,      text)
-    p.setColor(QPalette.ColorRole.Base,            QColor(20,  20,  20))
-    p.setColor(QPalette.ColorRole.AlternateBase,   QColor(30,  30,  30))
-    p.setColor(QPalette.ColorRole.ToolTipBase,     QColor(37,  37,  37))
-    p.setColor(QPalette.ColorRole.ToolTipText,     text)
-    p.setColor(QPalette.ColorRole.Text,            text)
-    p.setColor(QPalette.ColorRole.Button,          QColor(45,  45,  45))
-    p.setColor(QPalette.ColorRole.ButtonText,      text)
-    p.setColor(QPalette.ColorRole.BrightText,      QColor(255, 99,  71))
-    p.setColor(QPalette.ColorRole.Link,            accent)
-    p.setColor(QPalette.ColorRole.Highlight,       accent)
-    p.setColor(QPalette.ColorRole.HighlightedText, QColor(255, 255, 255))
-    dim = QColor(100, 100, 100)
-    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText,      dim)
-    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text,            dim)
-    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText,      dim)
-    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Highlight,       QColor(50, 50, 50))
-    p.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.HighlightedText, dim)
-    return p
-
-
-# ---------------------------------------------------------------------------
-# Windows 11 Dark — full application stylesheet
-# ---------------------------------------------------------------------------
-
-_WIN11_DARK_QSS = """
-QMainWindow, QDialog, QWidget {
-    background-color: #1E1E1E;
-    color: #E0E0E0;
-}
-QLabel {
-    color: #E0E0E0;
+    return f"""
+QMainWindow, QDialog {{
+    background-color: {tk["bg"]};
+    color: {tk["text"]};
+}}
+QWidget {{
+    color: {tk["text"]};
+}}
+QLabel {{
+    color: {tk["text"]};
     background: transparent;
-}
-QMenuBar {
-    background-color: #1E1E1E;
-    color: #E0E0E0;
-    border-bottom: 1px solid #2D2D2D;
-    padding: 2px 4px;
-}
-QMenuBar::item {
-    background: transparent;
-    padding: 4px 10px;
-    border-radius: 4px;
-}
-QMenuBar::item:selected {
-    background-color: #3A3A3A;
-}
-QMenu {
-    background-color: #252525;
-    color: #E0E0E0;
-    border: 1px solid #3A3A3A;
+}}
+QLabel#pathLabel {{
+    background-color: {tk["surface"]};
+    color: {tk["text"]};
+    border: 1px solid {tk["border"]};
+    border-radius: 6px;
+    padding: 4px 8px;
+}}
+QWidget#metaPanel {{
+    background-color: {tk["surface"]};
+    border: 1px solid {tk["border"]};
     border-radius: 8px;
-    padding: 4px 0;
-}
-QMenu::item:selected {
-    background-color: #3A3A3A;
-    border-radius: 4px;
-    margin: 0 3px;
-}
-QMenu::separator {
-    height: 1px;
-    background: #3A3A3A;
-    margin: 4px 12px;
-}
-QTextEdit, QLineEdit {
-    background-color: #252525;
-    color: #E0E0E0;
-    border: 1px solid #3A3A3A;
+}}
+QLabel#thumbnailLabel {{
+    background-color: {tk["control_alt"]};
+    border: 1px solid {tk["border"]};
     border-radius: 6px;
-    padding: 5px 8px;
-    selection-background-color: #0D6EFD;
-    selection-color: #FFFFFF;
-}
-QTextEdit:focus, QLineEdit:focus {
-    border-color: #0D6EFD;
-}
-QComboBox {
-    background-color: #252525;
-    color: #E0E0E0;
-    border: 1px solid #3A3A3A;
-    border-radius: 6px;
-    padding: 5px 10px;
-    min-height: 24px;
-}
-QComboBox:hover {
-    border-color: #555555;
-}
-QComboBox::drop-down {
-    border: none;
-    width: 22px;
+}}
+QMenuBar {{
+    background-color: {tk["bg"]};
+    color: {tk["text"]};
+    border-bottom: 1px solid {tk["border"]};
+    padding: 2px 6px;
+}}
+QMenuBar::item {{
     background: transparent;
-}
-QComboBox QAbstractItemView {
-    background-color: #252525;
-    color: #E0E0E0;
-    border: 1px solid #3A3A3A;
-    border-radius: 6px;
-    selection-background-color: #3A3A3A;
-    selection-color: #E0E0E0;
-    outline: 0;
-    padding: 2px;
-}
-QPushButton {
-    background-color: #2D2D2D;
-    color: #E0E0E0;
-    border: 1px solid #444444;
+    padding: 5px 10px;
+    border-radius: 5px;
+}}
+QMenuBar::item:selected {{
+    background-color: {tk["hover"]};
+}}
+QMenu {{
+    background-color: {tk["surface"]};
+    color: {tk["text"]};
+    border: 1px solid {tk["border"]};
+    border-radius: 8px;
+    padding: 5px 4px;
+}}
+QMenu::item {{
+    padding: 6px 22px 6px 10px;
+    border-radius: 5px;
+    margin: 1px 2px;
+}}
+QMenu::item:selected {{
+    background-color: {tk["hover"]};
+}}
+QMenu::item:disabled {{
+    color: {tk["disabled_fg"]};
+}}
+QMenu::icon {{
+    padding-left: 6px;
+}}
+QMenu::separator {{
+    height: 1px;
+    background: {tk["border"]};
+    margin: 4px 10px;
+}}
+QTextEdit, QLineEdit {{
+    background-color: {tk["surface"]};
+    color: {tk["text"]};
+    border: 1px solid {tk["border"]};
     border-radius: 7px;
-    padding: 6px 18px;
-    font-size: 12px;
+    padding: 6px 10px;
+    selection-background-color: {tk["accent"]};
+    selection-color: #FFFFFF;
+}}
+QTextEdit:focus, QLineEdit:focus {{
+    border: 1.5px solid {tk["border_focus"]};
+}}
+QTextEdit:read-only, QLineEdit:read-only {{
+    color: {tk["subtext"]};
+}}
+QComboBox {{
+    background-color: {tk["control"]};
+    color: {tk["text"]};
+    border: 1px solid {tk["border"]};
+    border-radius: 7px;
+    padding: 5px 28px 5px 10px;
     min-height: 24px;
-}
-QPushButton:hover {
-    background-color: #3A3A3A;
-    border-color: #555555;
-}
-QPushButton:pressed {
-    background-color: #1A1A1A;
-    border-color: #333333;
-}
-QPushButton:disabled {
-    background-color: #1A1A1A;
-    color: #555555;
-    border-color: #2A2A2A;
-}
-QProgressBar {
-    background-color: #2A2A2A;
-    border: 1px solid #3A3A3A;
-    border-radius: 6px;
+}}
+QComboBox:hover {{
+    border-color: {tk["border_focus"]};
+}}
+QComboBox:disabled {{
+    background-color: {tk["disabled_bg"]};
+    color: {tk["disabled_fg"]};
+}}
+QComboBox::drop-down {{
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    width: 26px;
+    border: none;
+    background: transparent;
+}}
+QComboBox::down-arrow {{
+    image: url("{chev_down}");
+    width: 12px;
+    height: 12px;
+}}
+QComboBox QAbstractItemView {{
+    background-color: {tk["surface"]};
+    color: {tk["text"]};
+    border: 1px solid {tk["border"]};
+    border-radius: 7px;
+    selection-background-color: {tk["accent"]};
+    selection-color: #FFFFFF;
+    outline: 0;
+    padding: 3px;
+}}
+QPushButton {{
+    background-color: {tk["control"]};
+    color: {tk["text"]};
+    border: 1px solid {tk["border"]};
+    border-radius: 7px;
+    padding: 6px 14px;
+    font-size: 12px;
+    min-height: 22px;
+}}
+QPushButton:hover {{
+    background-color: {tk["hover"]};
+    border-color: {tk["border_focus"]};
+}}
+QPushButton:pressed {{
+    background-color: {tk["pressed"]};
+}}
+QPushButton:disabled {{
+    background-color: {tk["disabled_bg"]};
+    color: {tk["disabled_fg"]};
+    border-color: {tk["border"]};
+}}
+QPushButton[accent="true"] {{
+    background-color: {tk["accent"]};
+    color: #FFFFFF;
+    border: 1px solid {tk["accent"]};
+    font-weight: bold;
+}}
+QPushButton[accent="true"]:hover {{
+    background-color: {tk["accent_hover"]};
+    border-color: {tk["accent_hover"]};
+}}
+QPushButton[accent="true"]:pressed {{
+    background-color: {tk["accent_press"]};
+}}
+QPushButton[accent="true"]:disabled {{
+    background-color: {tk["disabled_bg"]};
+    color: {tk["disabled_fg"]};
+    border-color: {tk["border"]};
+}}
+QProgressBar {{
+    background-color: {tk["control_alt"]};
+    border: 1px solid {tk["border"]};
+    border-radius: 7px;
     text-align: center;
-    color: #E0E0E0;
+    color: {tk["text"]};
     min-height: 20px;
     font-size: 11px;
-}
-QProgressBar::chunk {
-    background-color: #0D6EFD;
-    border-radius: 5px;
-}
-QStatusBar {
-    background-color: #161616;
-    color: #AAAAAA;
-    border-top: 1px solid #2D2D2D;
+    font-weight: bold;
+}}
+QProgressBar::chunk {{
+    background-color: {tk["accent"]};
+    border-radius: 6px;
+}}
+QStatusBar {{
+    background-color: {tk["status_bg"]};
+    color: {tk["subtext"]};
+    border-top: 1px solid {tk["border"]};
     font-size: 11px;
-}
-QGroupBox {
-    border: 1px solid #3A3A3A;
+}}
+QStatusBar::item {{
+    border: none;
+}}
+QGroupBox {{
+    background-color: {tk["surface"]};
+    border: 1px solid {tk["border"]};
     border-radius: 8px;
-    margin-top: 10px;
-    padding-top: 6px;
-    color: #AAAAAA;
+    margin-top: 12px;
+    padding-top: 10px;
+    color: {tk["subtext"]};
     font-size: 11px;
-}
-QGroupBox::title {
+    font-weight: bold;
+}}
+QGroupBox::title {{
     subcontrol-origin: margin;
     left: 12px;
     padding: 0 6px;
-    color: #AAAAAA;
-}
-QCheckBox {
-    color: #E0E0E0;
+    color: {tk["subtext"]};
+}}
+QCheckBox {{
+    color: {tk["text"]};
     spacing: 8px;
-}
-QCheckBox::indicator {
+    background: transparent;
+}}
+QCheckBox::indicator {{
     width: 16px;
     height: 16px;
-    border: 1px solid #444444;
+    border: 1.5px solid {tk["border"]};
     border-radius: 4px;
-    background: #252525;
-}
-QCheckBox::indicator:checked {
-    background-color: #0D6EFD;
-    border-color: #0D6EFD;
-}
-QCheckBox::indicator:hover {
-    border-color: #666666;
-}
-QSpinBox {
-    background-color: #252525;
-    color: #E0E0E0;
-    border: 1px solid #3A3A3A;
-    border-radius: 6px;
-    padding: 5px 8px;
+    background: {tk["control"]};
+}}
+QCheckBox::indicator:hover {{
+    border-color: {tk["border_focus"]};
+}}
+QCheckBox::indicator:checked {{
+    background-color: {tk["accent"]};
+    border-color: {tk["accent"]};
+    image: url("{check_icon}");
+}}
+QSpinBox {{
+    background-color: {tk["control"]};
+    color: {tk["text"]};
+    border: 1px solid {tk["border"]};
+    border-radius: 7px;
+    padding: 5px 24px 5px 10px;
     min-height: 24px;
-}
-QSpinBox:focus {
-    border-color: #0D6EFD;
-}
-QSpinBox::up-button, QSpinBox::down-button {
-    background: #3A3A3A;
-    border: none;
-    border-radius: 3px;
-    width: 18px;
-}
-QSpinBox::up-button:hover, QSpinBox::down-button:hover {
-    background: #4A4A4A;
-}
-QScrollBar:vertical {
-    background: #1E1E1E;
+}}
+QSpinBox:focus {{
+    border: 1.5px solid {tk["border_focus"]};
+}}
+QSpinBox::up-button, QSpinBox::down-button {{
+    subcontrol-origin: border;
+    width: 20px;
+    background: {tk["control_alt"]};
+    border-left: 1px solid {tk["border"]};
+}}
+QSpinBox::up-button {{
+    subcontrol-position: top right;
+    border-top-right-radius: 6px;
+    border-bottom: 1px solid {tk["border"]};
+}}
+QSpinBox::down-button {{
+    subcontrol-position: bottom right;
+    border-bottom-right-radius: 6px;
+}}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover {{
+    background: {tk["hover"]};
+}}
+QSpinBox::up-arrow {{
+    image: url("{chev_up}");
+    width: 10px;
+    height: 10px;
+}}
+QSpinBox::down-arrow {{
+    image: url("{chev_down}");
+    width: 10px;
+    height: 10px;
+}}
+QScrollBar:vertical {{
+    background: transparent;
     width: 8px;
-    margin: 0;
-    border-radius: 4px;
-}
-QScrollBar::handle:vertical {
-    background: #444444;
+    margin: 2px;
+}}
+QScrollBar::handle:vertical {{
+    background: {tk["border"]};
     border-radius: 4px;
     min-height: 24px;
-}
-QScrollBar::handle:vertical:hover {
-    background: #555555;
-}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
-QScrollBar:horizontal {
-    background: #1E1E1E;
+}}
+QScrollBar::handle:vertical:hover {{
+    background: {tk["muted"]};
+}}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+    height: 0;
+}}
+QScrollBar:horizontal {{
+    background: transparent;
     height: 8px;
-    border-radius: 4px;
-}
-QScrollBar::handle:horizontal {
-    background: #444444;
+    margin: 2px;
+}}
+QScrollBar::handle:horizontal {{
+    background: {tk["border"]};
     border-radius: 4px;
     min-width: 24px;
-}
-QScrollBar::handle:horizontal:hover { background: #555555; }
-QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
-QToolTip {
-    background-color: #252525;
-    color: #E0E0E0;
-    border: 1px solid #3A3A3A;
+}}
+QScrollBar::handle:horizontal:hover {{
+    background: {tk["muted"]};
+}}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
+    width: 0;
+}}
+QToolTip {{
+    background-color: {tk["surface"]};
+    color: {tk["text"]};
+    border: 1px solid {tk["border"]};
     border-radius: 5px;
     padding: 4px 8px;
-}
+}}
 """

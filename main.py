@@ -7,11 +7,12 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PyQt6.QtCore import qInstallMessageHandler, QtMsgType
+from PyQt6.QtCore import QTimer, qInstallMessageHandler, QtMsgType
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtGui import QIcon
 
 from core.config_manager import ConfigManager
+from core.updater import CURRENT_VERSION
 from gui.main_window import MainWindow
 from gui.tray_icon import TrayIcon
 import utils.i18n as i18n
@@ -29,7 +30,7 @@ def main() -> None:
     qInstallMessageHandler(_qt_message_handler)
     app = QApplication(sys.argv)
     app.setApplicationName("JusiX Downloader")
-    app.setApplicationVersion("1.2.6")
+    app.setApplicationVersion(CURRENT_VERSION)
     app.setOrganizationName("JusiX")
     app.setWindowIcon(QIcon(get_resource_path("images/icon.png")))
     app.setQuitOnLastWindowClosed(False)
@@ -47,6 +48,7 @@ def main() -> None:
     tray.show()
     window.set_tray_icon(tray)
     window.show()
+    QTimer.singleShot(250, window.check_ffmpeg_on_startup)
 
     sys.exit(app.exec())
 

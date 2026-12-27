@@ -1,106 +1,96 @@
 # JusiX Downloader
 
-Современный графический загрузчик видео и аудио с YouTube и других платформ на основе PyQt6 и yt-dlp.
+[English](README.md) | [Русский](README-RU.md)
 
-## ✨ Возможности
+A modern cross-platform desktop video and audio downloader for YouTube and hundreds of other platforms, powered by **PyQt6** and **yt-dlp**.
 
-- 🎬 **Загрузка видео и аудио** с YouTube, Instagram, Twitter и других платформ
-- 🎨 **Современный интерфейс** с поддержкой светлой и тёмной тем
-- 🌍 **Мультиязычность** (русский, английский)
-- 📊 **Отслеживание прогресса** загрузки в реальном времени
-- 🔧 **Гибкие настройки** форматов и качества
-- 💾 **Автоматическое сохранение** настроек
-- 🔔 **Системный трей** для работы в фоновом режиме
-- 🔄 **Автообновление** приложения
+## ✨ Features
 
-## 📋 Требования
+- 🎬 **Video & Audio Downloads** from YouTube, Instagram, X/Twitter, TikTok, and other platforms supported by `yt-dlp`
+- 📊 **Smart Format Inspector** — fetch available streams with video metadata, thumbnail preview, codec family, and file size, or use quick quality presets (144p–8K, MP4/MKV, MP3/M4A/Opus)
+- 🎨 **4 Polished Themes** (`Fusion Light`, `Fusion Dark`, `Windows 11 Light`, `Windows 11 Dark`) with Windows dark titlebar support and theme-aware SVG icons
+- 🌍 **7 Languages** — English, Russian (`Русский`), Uzbek (`O'zbek`), Turkmen (`Türkmençe`), Turkish (`Türkçe`), Kazakh (`Қазақша`), and Ukrainian (`Українська`)
+- 🧩 **Automatic FFmpeg Manager** — automatically detects `ffmpeg` in `PATH`, local app storage, or bundled directory; offers one-click download/extraction and removal without touching system environment variables
+- 📈 **Live Download Progress** — real-time progress bar, download speed, ETA, and speed limit control
+- 🔔 **System Tray Integration** — minimize to tray, themed tray menu with icons, live progress tooltip, and completion notifications
+- 🔄 **Update Checker** — asynchronous check for new releases on GitHub
 
-- Python 3.8 или выше
+## 📋 Requirements
+
+- Python 3.10+ (when running from source)
+- `ffmpeg` (auto-detected in `PATH` or downloaded automatically inside the app for merging 1080p+ video/audio and MP3 extraction)
 - Windows / macOS / Linux
 
-## 🚀 Установка
+## 🚀 Installation (from source)
 
-1. Клонируйте репозиторий:
+1. Clone the repository:
 ```bash
 git clone https://github.com/jusix08062004/JusiXDownloader.git
 cd JusiXDownloader
 ```
 
-2. Создайте виртуальное окружение (рекомендуется):
+2. Create and activate a virtual environment:
 ```bash
 python -m venv venv
 # Windows
 venv\Scripts\activate
-# macOS/Linux
+# macOS / Linux
 source venv/bin/activate
 ```
 
-3. Установите зависимости:
+3. Install dependencies and run:
 ```bash
 pip install -r requirements.txt
-```
-
-## 💻 Использование
-
-Запустите приложение:
-```bash
 python main.py
 ```
 
-### Основные функции
+## 📦 Building Standalone Binaries
 
-1. **Вставьте ссылку** на видео в поле ввода
-2. **Выберите формат** (видео или аудио) и качество
-3. **Нажмите "Скачать"** и дождитесь завершения
-4. Файлы сохраняются в папку **Downloads** по умолчанию
+Install `PyInstaller` and run the cross-platform build script:
+```bash
+pip install pyinstaller
+python build.py
+```
+The compiled executable will be placed in `dist/`. Automated cross-platform builds for Windows, Linux, and macOS are configured in [.github/workflows/build.yml](.github/workflows/build.yml).
 
-### Настройки
+## 🧪 Running Tests
 
-- Откройте **Настройки** через меню или системный трей
-- Настройте путь сохранения, тему, язык и формат файлов
-- Все настройки сохраняются автоматически
+```bash
+python -m unittest discover -s tests -v
+```
 
-## 📁 Структура проекта
+## 📁 Project Structure
 
 ```
 JusiXDownloader/
-├── main.py                 # Точка входа приложения
-├── core/                   # Основная логика
-│   ├── config_manager.py   # Управление конфигурацией
-│   ├── downloader.py       # Логика загрузки (yt-dlp)
-│   └── updater.py          # Система обновлений
-├── gui/                    # Графический интерфейс
-│   ├── main_window.py      # Главное окно
-│   ├── settings_dialog.py  # Диалог настроек
-│   └── tray_icon.py        # Значок в трее
-└── utils/                  # Вспомогательные модули
-    ├── format_parser.py    # Парсинг форматов видео
-    ├── helpers.py          # Вспомогательные функции
-    └── i18n.py             # Интернационализация
+├── main.py                 # Application entry point
+├── build.py                # Cross-platform PyInstaller build script
+├── core/                   # Core logic
+│   ├── config_manager.py   # Persistent INI configuration (QSettings)
+│   ├── downloader.py       # Download worker thread (yt-dlp)
+│   ├── ffmpeg_manager.py   # Automatic ffmpeg detection, download, and removal
+│   └── updater.py          # Async GitHub Releases update checker
+├── gui/                    # PyQt6 user interface
+│   ├── ffmpeg_dialog.py    # Progress dialog for ffmpeg installation
+│   ├── main_window.py      # Main window
+│   ├── settings_dialog.py  # Settings dialog
+│   └── tray_icon.py        # System tray icon & context menu
+├── utils/                  # Utilities
+│   ├── format_parser.py    # Async format & thumbnail fetcher
+│   ├── helpers.py          # Theme palettes, QSS, DWM titlebar, paths
+│   └── i18n.py             # Localization (ru, en, uz, tk, tr, kk, uk)
+├── images/                 # App icons and theme-aware SVG icons
+└── tests/                  # Unit and GUI smoke tests
 ```
 
-## 🛠️ Технологии
+## 📝 License
 
-- **PyQt6** — графический интерфейс
-- **yt-dlp** — загрузка медиа-контента
-- Python 3.8+
+This project is licensed under the MIT License.
 
-## 📝 Лицензия
+## 👤 Author
 
-Этот проект распространяется по лицензии MIT.
-
-## 👤 Автор
-
-**JusiX** (jusix08062004)
-
-## 🤝 Вклад
-
-Вклад в проект приветствуется! Создавайте Issues и Pull Requests.
-
-## 📞 Поддержка
-
-Если у вас возникли вопросы или проблемы, создайте Issue в репозитории.
+**JusiX** ([jusix08062004](https://github.com/jusix08062004))
 
 ---
 
-**Версия:** 1.2.7
+**Version:** 1.3.0

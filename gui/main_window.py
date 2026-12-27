@@ -1,19 +1,27 @@
 from typing import Optional
 
 from PyQt6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QTextEdit, QPushButton, QComboBox,
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QLabel, QLineEdit, QPushButton, QComboBox,
     QProgressBar, QMessageBox, QDialog, QFileDialog, QSizePolicy,
 )
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QPixmap, QCursor, QIcon, QAction
+from PyQt6.QtCore import Qt, QUrl
+from PyQt6.QtGui import QPixmap, QCursor, QIcon, QAction, QDesktopServices
 
 from core.downloader import DownloadThread
 from core.config_manager import ConfigManager
 from core.updater import Updater, CURRENT_VERSION
+from gui.ffmpeg_dialog import format_ffmpeg_status, install_ffmpeg_with_dialog
 from gui.settings_dialog import SettingsDialog
 from utils.format_parser import FormatParser
-from utils.helpers import get_resource_path, icon_path, is_dark_theme
+from utils.helpers import (
+    apply_window_titlebar_theme,
+    check_ffmpeg,
+    get_resource_path,
+    get_theme_tokens,
+    icon_path,
+    is_dark_theme,
+)
 from utils.i18n import t
 
 # ---------------------------------------------------------------------------
@@ -36,13 +44,33 @@ FORMAT_PRESETS: list[tuple[str, str]] = [
     ("preset_video_best",  "bestvideo[ext=mp4]/bestvideo"),
     ("preset_video_1080p", "bestvideo[height<=1080]"),
     ("preset_audio_best",  "bestaudio[ext=m4a]/bestaudio"),
-    ("preset_audio_m4a",   "bestaudio[ext=m4a]"),
+    ("preset_audio_m4a",   "bestaudio[ext=m4a]/bestaudio"),
     ("preset_audio_mp3",   "bestaudio[ext=mp3]/bestaudio"),
     ("preset_audio_opus",  "bestaudio[acodec=opus]/bestaudio"),
 ]
 
+
+def _preset_postprocessors(key: str) -> Optional[list[dict]]:
+    """Return ffmpeg postprocessors for presets that require transcoding."""
+    if key == "preset_audio_mp3":
+        return [{
+            "key": "FFmpegExtractAudio",
+            "preferredcodec": "mp3",
+            "preferredquality": "192",
+        }]
+    return None
+
 # Fast lookup: internal key → yt-dlp format string
 _FORMAT_STRINGS: dict[str, str] = {k: v for k, v in FORMAT_PRESETS}
+
+
+def _preset_merge_format(key: str) -> Optional[str]:
+    """Return the appropriate container format for merging a preset."""
+    if key.startswith("preset_audio_") or key == "preset_video_1080p":
+        return None
+    if key in {"preset_best_mkv", "preset_av1"}:
+        return "mkv"
+    return "mp4"
 
 # Migrate old Russian display labels (saved in config before this change) → internal keys
 _LEGACY_FORMAT_KEYS: dict[str, str] = {
@@ -82,15 +110,18 @@ class MainWindow(QMainWindow):
         self._config = config
         self._thread: Optional[DownloadThread] = None
         self._parse_thread: Optional[FormatParser] = None
+        self._parse_seq: int = 0
+        self._dl_seq: int = 0
         self._tray = None
         self._last_title: str = ""
         self._last_duration_str: str = ""
-        self._parsed_format_map: dict[str, str] = {}
         self._using_parsed: bool = False
+        self._ffmpeg_warned: bool = False
         self._quitting: bool = False
 
         self._init_ui()
         self._restore_saved_state()
+        apply_window_titlebar_theme(self, self._config.get_theme())
 
     # ------------------------------------------------------------------
     # Public API
@@ -100,36 +131,75 @@ class MainWindow(QMainWindow):
         self._tray = tray
         tray.exit_requested.connect(self._force_quit)
         tray.pause_requested.connect(self._cancel_download)
+        tray.settings_requested.connect(self._open_settings)
+
+    def check_ffmpeg_on_startup(self) -> None:
+        """Auto-detect ffmpeg on startup and offer automatic installation if missing."""
+        if not self.isVisible() or check_ffmpeg():
+            return
+        self._ffmpeg_warned = True
+        reply = QMessageBox.question(
+            self,
+            t("ffmpeg_dl_title"),
+            t("ffmpeg_auto_ask"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            install_ffmpeg_with_dialog(self)
 
     def refresh_icons(self) -> None:
-        """Swap menu-action icons to the correct variant for the active theme."""
+        """Swap menu/button/tray icons and titlebar to match the active theme."""
         theme = self._config.get_theme()
+        apply_window_titlebar_theme(self, theme)
+
         self._settings_action.setIcon(QIcon(icon_path("settings", theme)))
-        self._exit_action.setIcon(QIcon(icon_path("exit",     theme)))
-        self._updates_action.setIcon(QIcon(icon_path("update",  theme)))
-        self._about_action.setIcon(QIcon(icon_path("about",   theme)))
+        self._exit_action.setIcon(QIcon(icon_path("exit", theme)))
+        self._updates_action.setIcon(QIcon(icon_path("update", theme)))
+        self._about_action.setIcon(QIcon(icon_path("about", theme)))
+
+        self._paste_btn.setIcon(QIcon(icon_path("paste", theme)))
+        self._parse_btn.setIcon(
+            QIcon(icon_path("update" if self._using_parsed else "formats", theme))
+        )
+        self._change_path_btn.setIcon(QIcon(icon_path("folder", theme)))
+        self._open_folder_btn.setIcon(QIcon(icon_path("folder-open", theme)))
+        self._download_btn.setIcon(QIcon(get_resource_path("images/download-white.svg")))
+        self._cancel_btn.setIcon(QIcon(icon_path("cancel", theme)))
+
         self._apply_status_bar_style()
         self._update_meta_label_colors()
+        if self._tray:
+            self._tray.refresh_theme()
 
     def retranslate_ui(self) -> None:
         """Update all UI strings after a language change."""
         self._url_label.setText(t("url_label"))
         self._url_input.setPlaceholderText(t("url_placeholder"))
+        self._paste_btn.setText(t("paste"))
         self._format_label.setText(t("format_label"))
         self._save_folder_label.setText(t("save_folder"))
         self._change_path_btn.setText(t("change"))
+        self._open_folder_btn.setText(t("open_folder"))
         self._download_btn.setText(t("download"))
         self._cancel_btn.setText(t("cancel"))
 
         if not self._using_parsed:
             self._populate_format_combo(keep_selection=True)
-            self._parse_btn.setText(t("get_formats"))
+            if not (self._parse_thread and self._parse_thread.isRunning()):
+                self._parse_btn.setText(t("get_formats"))
+                self._parse_btn.setToolTip(t("get_formats"))
+            else:
+                self._parse_btn.setText(t("getting"))
         else:
             self._parse_btn.setText(t("update_formats"))
+            self._parse_btn.setToolTip(t("update_formats"))
 
         if not (self._thread and self._thread.isRunning()):
             self._speed_label.setText(f"{t('speed_prefix')} —")
             self._eta_label.setText(f"{t('eta_prefix')} —")
+            if not self._using_parsed and not (self._parse_thread and self._parse_thread.isRunning()):
+                self._status_lbl.setText(t("status_idle"))
 
         if self._using_parsed and self._last_duration_str:
             self._vid_duration_lbl.setText(
@@ -151,8 +221,10 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _init_ui(self) -> None:
+        theme = self._config.get_theme()
         self.setWindowTitle("JusiX Downloader")
-        self.resize(540, 560)
+        self.resize(560, 520)
+        self.setMinimumSize(500, 440)
         self.setWindowIcon(QIcon(get_resource_path("images/icon.png")))
 
         self._build_menu()
@@ -160,34 +232,42 @@ class MainWindow(QMainWindow):
         central = QWidget()
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
-        root.setContentsMargins(15, 10, 15, 10)
-        root.setSpacing(8)
+        root.setContentsMargins(16, 12, 16, 12)
+        root.setSpacing(10)
 
         # -- URL input ---------------------------------------------------
+        url_header = QHBoxLayout()
         self._url_label = QLabel(t("url_label"))
-        root.addWidget(self._url_label)
-        self._url_input = QTextEdit()
-        self._url_input.setMaximumHeight(60)
+        url_header.addWidget(self._url_label)
+        url_header.addStretch()
+        self._paste_btn = QPushButton(QIcon(icon_path("paste", theme)), t("paste"))
+        self._paste_btn.clicked.connect(self._paste_url)
+        url_header.addWidget(self._paste_btn)
+        root.addLayout(url_header)
+
+        self._url_input = QLineEdit()
+        self._url_input.setClearButtonEnabled(True)
+        self._url_input.setMinimumHeight(36)
         self._url_input.setPlaceholderText(t("url_placeholder"))
         self._url_input.textChanged.connect(self._on_url_changed)
+        self._url_input.returnPressed.connect(self._on_url_return_pressed)
         root.addWidget(self._url_input)
 
         # -- Video meta panel (hidden until formats are fetched) ---------
         self._meta_panel = QWidget()
+        self._meta_panel.setObjectName("metaPanel")
         meta_row = QHBoxLayout(self._meta_panel)
-        meta_row.setContentsMargins(0, 4, 0, 4)
+        meta_row.setContentsMargins(10, 10, 10, 10)
         meta_row.setSpacing(12)
 
         self._thumbnail_lbl = QLabel()
+        self._thumbnail_lbl.setObjectName("thumbnailLabel")
         self._thumbnail_lbl.setFixedSize(_THUMB_W, _THUMB_H)
         self._thumbnail_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._thumbnail_lbl.setStyleSheet(
-            "background: palette(base); border: 1px solid palette(mid); border-radius: 5px;"
-        )
         meta_row.addWidget(self._thumbnail_lbl)
 
         info_col = QVBoxLayout()
-        info_col.setSpacing(4)
+        info_col.setSpacing(5)
         self._vid_title_lbl    = QLabel()
         self._vid_title_lbl.setWordWrap(True)
         self._vid_uploader_lbl = QLabel()
@@ -198,7 +278,7 @@ class MainWindow(QMainWindow):
         info_col.addStretch()
         meta_row.addLayout(info_col)
 
-        self._update_meta_label_colors()   # set initial colours correctly
+        self._update_meta_label_colors()
         self._meta_panel.hide()
         root.addWidget(self._meta_panel)
 
@@ -207,8 +287,7 @@ class MainWindow(QMainWindow):
         self._format_label = QLabel(t("format_label"))
         fmt_header.addWidget(self._format_label)
         fmt_header.addStretch()
-        self._parse_btn = QPushButton(t("get_formats"))
-        self._parse_btn.setFixedWidth(170)
+        self._parse_btn = QPushButton(QIcon(icon_path("formats", theme)), t("get_formats"))
         self._parse_btn.setToolTip(t("get_formats"))
         self._parse_btn.clicked.connect(self._parse_formats)
         fmt_header.addWidget(self._parse_btn)
@@ -223,26 +302,32 @@ class MainWindow(QMainWindow):
         root.addWidget(self._save_folder_label)
         path_row = QHBoxLayout()
         self._path_label = QLabel()
-        self._path_label.setStyleSheet(
-            "background: palette(base); padding: 4px; border-radius: 3px;"
-        )
+        self._path_label.setObjectName("pathLabel")
         self._path_label.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
-        self._path_label.setMinimumHeight(26)
-        path_row.addWidget(self._path_label)
-        self._change_path_btn = QPushButton(t("change"))
-        self._change_path_btn.setFixedWidth(110)
+        self._path_label.setMinimumWidth(120)
+        self._path_label.setMinimumHeight(32)
+        path_row.addWidget(self._path_label, 1)
+        self._change_path_btn = QPushButton(QIcon(icon_path("folder", theme)), t("change"))
         self._change_path_btn.clicked.connect(self._change_save_path)
         path_row.addWidget(self._change_path_btn)
+        self._open_folder_btn = QPushButton(QIcon(icon_path("folder-open", theme)), t("open_folder"))
+        self._open_folder_btn.clicked.connect(self._open_save_folder)
+        path_row.addWidget(self._open_folder_btn)
         root.addLayout(path_row)
 
         # -- Action buttons ----------------------------------------------
         btn_row = QHBoxLayout()
-        self._download_btn = QPushButton(t("download"))
+        self._download_btn = QPushButton(
+            QIcon(get_resource_path("images/download-white.svg")), t("download")
+        )
+        self._download_btn.setProperty("accent", True)
+        self._download_btn.setMinimumHeight(36)
         self._download_btn.clicked.connect(self._start_download)
         btn_row.addWidget(self._download_btn)
-        self._cancel_btn = QPushButton(t("cancel"))
+        self._cancel_btn = QPushButton(QIcon(icon_path("cancel", theme)), t("cancel"))
+        self._cancel_btn.setMinimumHeight(36)
         self._cancel_btn.clicked.connect(self._cancel_download)
         self._cancel_btn.hide()
         btn_row.addWidget(self._cancel_btn)
@@ -257,9 +342,7 @@ class MainWindow(QMainWindow):
         # -- Speed / ETA labels ------------------------------------------
         info_row = QHBoxLayout()
         self._speed_label = QLabel(f"{t('speed_prefix')} —")
-        self._speed_label.setStyleSheet("font-size: 11px; color: gray;")
         self._eta_label = QLabel(f"{t('eta_prefix')} —")
-        self._eta_label.setStyleSheet("font-size: 11px; color: gray;")
         info_row.addWidget(self._speed_label)
         info_row.addStretch()
         info_row.addWidget(self._eta_label)
@@ -329,21 +412,20 @@ class MainWindow(QMainWindow):
                 self._format_combo.setCurrentIndex(idx)
 
     def _apply_status_bar_style(self) -> None:
-        """Ensure status bar text is always readable regardless of theme."""
-        dark = is_dark_theme(self._config.get_theme())
-        color = "#BBBBBB" if dark else "#505050"
-        self._status_lbl.setStyleSheet(f"color: {color}; font-size: 11px;")
+        """Ensure status bar and speed/ETA labels remain readable in any theme."""
+        tk = get_theme_tokens(self._config.get_theme())
+        self._status_lbl.setStyleSheet(f"color: {tk['subtext']}; font-size: 11px;")
+        self._speed_label.setStyleSheet(f"font-size: 11px; color: {tk['subtext']};")
+        self._eta_label.setStyleSheet(f"font-size: 11px; color: {tk['subtext']};")
 
     def _update_meta_label_colors(self) -> None:
         """Force-set label colours that palette inheritance can't guarantee."""
-        dark = is_dark_theme(self._config.get_theme())
-        title_color = "#E0E0E0" if dark else "#1A1A1A"
-        sub_color   = "#AAAAAA" if dark else "#6B6B6B"
+        tk = get_theme_tokens(self._config.get_theme())
         self._vid_title_lbl.setStyleSheet(
-            f"font-weight: bold; font-size: 12px; color: {title_color};"
+            f"font-weight: bold; font-size: 12px; color: {tk['text']};"
         )
-        self._vid_uploader_lbl.setStyleSheet(f"font-size: 11px; color: {sub_color};")
-        self._vid_duration_lbl.setStyleSheet(f"font-size: 11px; color: {sub_color};")
+        self._vid_uploader_lbl.setStyleSheet(f"font-size: 11px; color: {tk['subtext']};")
+        self._vid_duration_lbl.setStyleSheet(f"font-size: 11px; color: {tk['subtext']};")
 
     def _restore_saved_state(self) -> None:
         self._path_label.setText(self._config.get_download_path())
@@ -356,15 +438,49 @@ class MainWindow(QMainWindow):
         self._apply_status_bar_style()
         self._status_lbl.setText(t("status_idle"))
 
-    def _on_url_changed(self) -> None:
+    def _paste_url(self) -> None:
+        text = QApplication.clipboard().text().strip()
+        if text:
+            self._url_input.setText(text)
+
+    def _on_url_return_pressed(self) -> None:
+        if self._thread and self._thread.isRunning():
+            return
         if self._using_parsed:
+            self._start_download()
+        else:
+            self._parse_formats()
+
+    def _open_save_folder(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(self._config.get_download_path()))
+
+    def _stop_parse_thread(self) -> None:
+        self._parse_seq += 1
+        if self._parse_thread and self._parse_thread.isRunning():
+            self._parse_thread.requestInterruption()
+            self._parse_thread.wait(2000)
+        self._parse_thread = None
+
+    def _on_url_changed(self) -> None:
+        self._last_title = ""
+        self._parse_seq += 1
+        if self._parse_thread and self._parse_thread.isRunning():
+            self._parse_thread.requestInterruption()
+        if self._using_parsed or not self._parse_btn.isEnabled():
             self._reset_to_presets()
+            if not (self._thread and self._thread.isRunning()):
+                self._download_btn.setEnabled(True)
+                self._status_lbl.setText(t("status_idle"))
 
     def _reset_to_presets(self) -> None:
+        theme = self._config.get_theme()
         self._using_parsed = False
-        self._parsed_format_map.clear()
+        self._last_title = ""
+        self._last_duration_str = ""
         self._populate_format_combo()
         self._parse_btn.setText(t("get_formats"))
+        self._parse_btn.setIcon(QIcon(icon_path("formats", theme)))
+        self._parse_btn.setToolTip(t("get_formats"))
         self._parse_btn.setEnabled(True)
         self._meta_panel.hide()
         self._thumbnail_lbl.clear()
@@ -374,41 +490,88 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _start_download(self) -> None:
-        url = self._url_input.toPlainText().strip()
+        url = self._url_input.text().strip()
         if not url:
             QMessageBox.warning(self, "JusiX Downloader", t("err_no_url"))
             return
 
+        postprocessors: Optional[list[dict]] = None
         if self._using_parsed:
-            fmt_label = self._format_combo.currentText()
-            fmt_str = self._parsed_format_map.get(fmt_label, "best")
+            fmt_data = self._format_combo.currentData()
+            if isinstance(fmt_data, dict):
+                fmt_str = fmt_data.get("fmt_str", "best")
+                merge_format = fmt_data.get("merge_format")
+            else:
+                fmt_str = "best"
+                merge_format = "mkv"
         else:
             fmt_key = self._format_combo.currentData() or "preset_best_mp4"
             fmt_str = _FORMAT_STRINGS.get(fmt_key, "best")
+            merge_format = _preset_merge_format(fmt_key)
+            postprocessors = _preset_postprocessors(fmt_key)
             self._config.set_format(fmt_key)
 
-        self._thread = DownloadThread(
+        needs_ffmpeg = (merge_format and "+" in fmt_str) or bool(postprocessors)
+        if needs_ffmpeg and not self._ffmpeg_warned and not check_ffmpeg():
+            self._ffmpeg_warned = True
+            reply = QMessageBox.question(
+                self,
+                t("ffmpeg_dl_title"),
+                t("ffmpeg_auto_ask"),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                install_ffmpeg_with_dialog(self)
+
+        self._dl_seq += 1
+        seq = self._dl_seq
+        thread = DownloadThread(
             url=url,
             fmt=fmt_str,
             save_path=self._config.get_download_path(),
             speed_limit_kb=self._config.get_speed_limit_kb(),
+            merge_format=merge_format,
+            postprocessors=postprocessors,
         )
-        self._thread.progress.connect(self._on_progress)
-        self._thread.finished.connect(self._on_finished)
-        self._thread.error.connect(self._on_error)
-        self._thread.start()
+        self._thread = thread
+        thread.progress.connect(
+            lambda p, msg, sp, eta, s=seq: self._on_progress(p, msg, sp, eta, s)
+        )
+        thread.title_resolved.connect(
+            lambda title, s=seq: self._on_title_resolved(title, s)
+        )
+        thread.finished.connect(lambda s=seq: self._on_finished(s))
+        thread.error.connect(lambda msg, s=seq: self._on_error(msg, s))
+        thread.finished.connect(lambda th=thread: self._cleanup_download_thread(th))
+        thread.start()
         self._set_downloading_state(True)
 
+    def _cleanup_download_thread(self, thread: DownloadThread) -> None:
+        if self._thread is thread:
+            self._thread = None
+        thread.deleteLater()
+
+    def _on_title_resolved(self, title: str, seq: int) -> None:
+        if seq == self._dl_seq and title:
+            self._last_title = title
+
     def _cancel_download(self) -> None:
+        self._dl_seq += 1
         if self._thread and self._thread.isRunning():
             self._thread.stop()
-            self._thread.wait()
         self._set_downloading_state(False)
         self._status_lbl.setText(t("status_cancelled"))
 
-    def _on_progress(self, percent: float, msg: str, speed: str, eta: str) -> None:
+    def _on_progress(
+        self, percent: float, msg: str, speed: str, eta: str, seq: int
+    ) -> None:
+        if seq != self._dl_seq:
+            return
         if percent >= 0:
             self._progress_bar.setValue(int(percent))
+            if self._tray:
+                self._tray.set_progress(percent)
         self._status_lbl.setText(msg)
         self._speed_label.setText(
             f"{t('speed_prefix')} {speed}" if speed else f"{t('speed_prefix')} —"
@@ -417,15 +580,19 @@ class MainWindow(QMainWindow):
             f"{t('eta_prefix')} {eta}" if eta else f"{t('eta_prefix')} —"
         )
 
-    def _on_finished(self) -> None:
-        title = self._last_title or "файл"
+    def _on_finished(self, seq: int) -> None:
+        if seq != self._dl_seq:
+            return
+        title = self._last_title or t("dl_default_file")
         self._set_downloading_state(False)
         self._status_lbl.setText(t("status_done"))
         if self._tray:
             self._tray.notify_download_complete(title)
         QMessageBox.information(self, "JusiX Downloader", t("dl_done_msg", title))
 
-    def _on_error(self, msg: str) -> None:
+    def _on_error(self, msg: str, seq: int) -> None:
+        if seq != self._dl_seq:
+            return
         self._set_downloading_state(False)
         self._status_lbl.setText(t("status_dl_error"))
         QMessageBox.critical(self, "JusiX Downloader", t("err_dl_fail", msg))
@@ -434,6 +601,9 @@ class MainWindow(QMainWindow):
         self._download_btn.setEnabled(not active)
         self._format_combo.setEnabled(not active)
         self._parse_btn.setEnabled(not active)
+        self._change_path_btn.setEnabled(not active)
+        self._paste_btn.setEnabled(not active)
+        self._url_input.setReadOnly(active)
         self._cancel_btn.setVisible(active)
         self._progress_bar.setVisible(active)
         self._info_widget.setVisible(active)
@@ -449,30 +619,52 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _parse_formats(self) -> None:
-        url = self._url_input.toPlainText().strip()
+        url = self._url_input.text().strip()
         if not url:
             QMessageBox.warning(self, "JusiX Downloader", t("err_no_url_fmt"))
             return
+
+        self._parse_seq += 1
+        seq = self._parse_seq
+        if self._parse_thread and self._parse_thread.isRunning():
+            self._parse_thread.requestInterruption()
 
         self._parse_btn.setText(t("getting"))
         self._parse_btn.setEnabled(False)
         self._download_btn.setEnabled(False)
         self._status_lbl.setText(t("status_getting"))
 
-        self._parse_thread = FormatParser(url)
-        self._parse_thread.formats_ready.connect(self._on_formats_ready)
-        self._parse_thread.error.connect(self._on_parse_error)
-        self._parse_thread.start()
+        parser = FormatParser(url)
+        self._parse_thread = parser
+        parser.formats_ready.connect(
+            lambda fmts, meta, s=seq: self._on_formats_ready(fmts, meta, s)
+        )
+        parser.error.connect(
+            lambda msg, s=seq: self._on_parse_error(msg, s)
+        )
+        parser.finished.connect(lambda p=parser: self._cleanup_parse_thread(p))
+        parser.start()
 
-    def _on_formats_ready(self, formats: list, meta: dict) -> None:
+    def _cleanup_parse_thread(self, parser: FormatParser) -> None:
+        if self._parse_thread is parser:
+            self._parse_thread = None
+        parser.deleteLater()
+
+    def _on_formats_ready(self, formats: list, meta: dict, seq: int) -> None:
+        if seq != self._parse_seq:
+            return
+
+        theme = self._config.get_theme()
         self._parse_btn.setText(t("update_formats"))
+        self._parse_btn.setIcon(QIcon(icon_path("update", theme)))
+        self._parse_btn.setToolTip(t("update_formats"))
         self._parse_btn.setEnabled(True)
         self._download_btn.setEnabled(True)
 
         self._format_combo.clear()
-        self._parsed_format_map.clear()
 
         first_selectable = -1
+        selectable_count = 0
 
         for fmt in formats:
             if fmt.get("separator"):
@@ -485,8 +677,14 @@ class MainWindow(QMainWindow):
                 item.setFont(font)
             else:
                 label: str = fmt["label"]
-                self._format_combo.addItem(label)
-                self._parsed_format_map[label] = fmt["fmt_str"]
+                self._format_combo.addItem(
+                    label,
+                    {
+                        "fmt_str": fmt["fmt_str"],
+                        "merge_format": fmt.get("merge_format"),
+                    },
+                )
+                selectable_count += 1
                 if first_selectable < 0:
                     first_selectable = self._format_combo.count() - 1
 
@@ -531,11 +729,13 @@ class MainWindow(QMainWindow):
         self._update_meta_label_colors()
         self._meta_panel.show()
 
-        selectable_count = len(self._parsed_format_map)
         self._status_lbl.setText(t("status_ready", selectable_count))
 
-    def _on_parse_error(self, msg: str) -> None:
+    def _on_parse_error(self, msg: str, seq: int) -> None:
+        if seq != self._parse_seq:
+            return
         self._parse_btn.setText(t("get_formats"))
+        self._parse_btn.setToolTip(t("get_formats"))
         self._parse_btn.setEnabled(True)
         self._download_btn.setEnabled(True)
         self._status_lbl.setText(t("status_fmt_error"))
@@ -565,11 +765,24 @@ class MainWindow(QMainWindow):
 
     def _check_for_updates(self) -> None:
         updater = Updater(self)
-        updater.update_available.connect(
-            lambda v, url: QMessageBox.information(
-                self, t("update_avail_title"), t("update_avail_msg", v)
-            )
-        )
+
+        def _on_avail(v: str, url: str) -> None:
+            if url:
+                reply = QMessageBox.question(
+                    self,
+                    t("update_avail_title"),
+                    t("update_open_page_msg", v),
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.Yes,
+                )
+                if reply == QMessageBox.StandardButton.Yes:
+                    QDesktopServices.openUrl(QUrl(url))
+            else:
+                QMessageBox.information(
+                    self, t("update_avail_title"), t("update_avail_msg", v)
+                )
+
+        updater.update_available.connect(_on_avail)
         updater.up_to_date.connect(
             lambda v: QMessageBox.information(
                 self, t("no_updates_title"), t("no_update_msg", v)
@@ -587,99 +800,113 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _show_about(self) -> None:
+        theme = self._config.get_theme()
+        dark = is_dark_theme(theme)
+        tk = get_theme_tokens(theme)
+
         dialog = QDialog(self)
         dialog.setWindowTitle(t("about_title"))
-        dialog.setFixedSize(420, 520)
+        dialog.setWindowIcon(QIcon(get_resource_path("images/icon.png")))
+        dialog.setMinimumSize(440, 540)
         dialog.setStyleSheet(
-            "QDialog { background-color: #1E1E1E; } QLabel { color: #E0E0E0; }"
+            f"QDialog {{ background-color: {tk['bg']}; }} QLabel {{ color: {tk['text']}; }}"
         )
+        apply_window_titlebar_theme(dialog, theme)
 
         logo = QLabel()
+        dpr = dialog.devicePixelRatioF() or 1.0
         pixmap = QPixmap(get_resource_path("images/icon.png"))
-        logo.setPixmap(
-            pixmap.scaled(72, 72,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation)
+        scaled_logo = pixmap.scaled(
+            int(72 * dpr),
+            int(72 * dpr),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
         )
+        scaled_logo.setDevicePixelRatio(dpr)
+        logo.setPixmap(scaled_logo)
         logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        logo.setStyleSheet("margin-top: 10px; margin-bottom: 5px;")
+        logo.setStyleSheet("margin-top: 8px; margin-bottom: 4px;")
 
         name_lbl = QLabel("JusiX Downloader")
         name_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        name_lbl.setStyleSheet("font-size: 24px; font-weight: bold; color: #FFFFFF;")
+        name_lbl.setStyleSheet(f"font-size: 24px; font-weight: bold; color: {tk['text']};")
 
         ver_lbl = QLabel(t("about_version", CURRENT_VERSION))
         ver_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        ver_lbl.setStyleSheet("font-size: 13px; color: #AAAAAA;")
+        ver_lbl.setStyleSheet(f"font-size: 13px; color: {tk['subtext']};")
 
         desc_lbl = QLabel(t("about_desc"))
         desc_lbl.setWordWrap(True)
         desc_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        desc_lbl.setStyleSheet("font-size: 13px; color: #CCCCCC; margin: 5px 10px;")
+        desc_lbl.setStyleSheet(f"font-size: 13px; color: {tk['text']}; margin: 4px 10px;")
 
         deps_title = QLabel(t("about_components"))
         deps_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         deps_title.setStyleSheet(
-            "font-size: 12px; font-weight: bold; color: #BBBBBB; margin-top: 5px;"
+            f"font-size: 12px; font-weight: bold; color: {tk['subtext']}; margin-top: 4px;"
         )
 
         deps_lbl = QLabel("PyQt6  •  yt_dlp  •  ffmpeg")
         deps_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         deps_lbl.setStyleSheet(
-            "font-size: 13px; color: #888888; font-family: Consolas, monospace;"
+            f"font-size: 13px; color: {tk['muted']}; font-family: Consolas, monospace;"
         )
+
+        has_ffmpeg, _src, ffmpeg_status = format_ffmpeg_status()
+        ffmpeg_lbl = QLabel(f"ffmpeg: {ffmpeg_status}")
+        ffmpeg_lbl.setWordWrap(True)
+        ffmpeg_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ffmpeg_color = ("#2ECC71" if dark else "#198754") if has_ffmpeg else ("#F59E0B" if dark else "#D97706")
+        ffmpeg_lbl.setStyleSheet(f"font-size: 11px; color: {ffmpeg_color};")
 
         tg_link = QLabel(
             f'<a href="https://t.me/RePack_by_JusiX" '
-            f'style="color:#398FEE;text-decoration:none;font-weight:bold;">'
+            f'style="color:{tk["accent"]};text-decoration:none;font-weight:bold;">'
             f'{t("about_channel")}</a>'
         )
         tg_link.setAlignment(Qt.AlignmentFlag.AlignCenter)
         tg_link.setOpenExternalLinks(True)
-        tg_link.setStyleSheet("font-size: 13px; margin-top: 5px;")
+        tg_link.setStyleSheet("font-size: 13px; margin-top: 4px;")
 
         status_lbl = QLabel(t("about_click_check"))
         status_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        status_lbl.setStyleSheet("font-size: 12px; color: #888888; margin-top: 5px;")
+        status_lbl.setStyleSheet(f"font-size: 12px; color: {tk['muted']}; margin-top: 4px;")
 
-        upd_btn = QPushButton(t("about_check_upd"))
+        upd_btn = QPushButton(QIcon(icon_path("update", theme)), t("about_check_upd"))
         upd_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        upd_btn.setStyleSheet("""
+
+        open_rel_btn = QPushButton(QIcon(get_resource_path("images/restore-white.svg")), t("about_open_release"))
+        open_rel_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        open_rel_btn.hide()
+        open_rel_btn.setStyleSheet("""
             QPushButton {
-                background-color: #2D2D2D; color: #E0E0E0;
-                border: 1px solid #444; border-radius: 7px;
-                padding: 5px 15px; font-size: 12px;
+                background-color: #198754; color: white;
+                border: none; border-radius: 7px;
+                padding: 6px 14px; font-size: 12px; font-weight: bold;
             }
-            QPushButton:hover { background-color: #3D3D3D; border-color: #555; }
-            QPushButton:disabled {
-                background-color: #1A1A1A; color: #666; border-color: #2A2A2A;
-            }
+            QPushButton:hover { background-color: #157347; }
         """)
 
-        close_btn = QPushButton(t("about_close"))
+        close_btn = QPushButton(QIcon(get_resource_path("images/save-white.svg")), t("about_close"))
+        close_btn.setProperty("accent", True)
         close_btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         close_btn.clicked.connect(dialog.accept)
-        close_btn.setStyleSheet("""
-            QPushButton {
-                background-color: #0D6EFD; color: white;
-                border: none; border-radius: 7px;
-                padding: 5px 15px; font-size: 12px; font-weight: bold;
-            }
-            QPushButton:hover  { background-color: #0B5ED7; }
-            QPushButton:pressed { background-color: #0A58CA; }
-        """)
 
         copyright_lbl = QLabel(t("about_copyright"))
         copyright_lbl.setWordWrap(True)
         copyright_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        copyright_lbl.setStyleSheet("font-size: 11px; color: #AAAAAA; margin-top: 10px;")
+        copyright_lbl.setStyleSheet(f"font-size: 11px; color: {tk['subtext']}; margin-top: 8px;")
 
         _updater = Updater(dialog)
+        release_url_holder = [""]
 
-        def _on_update_available(version: str, _url: str) -> None:
+        def _on_update_available(version: str, url: str) -> None:
             status_lbl.setText(t("about_new_version", version))
             status_lbl.setStyleSheet("font-size: 12px; color: #2ECC71; font-weight: bold;")
             upd_btn.setEnabled(True)
+            if url:
+                release_url_holder[0] = url
+                open_rel_btn.show()
 
         def _on_up_to_date(_version: str) -> None:
             status_lbl.setText(t("about_up_to_date"))
@@ -697,20 +924,25 @@ class MainWindow(QMainWindow):
 
         def _do_check() -> None:
             upd_btn.setEnabled(False)
+            open_rel_btn.hide()
             status_lbl.setText(t("about_checking"))
-            status_lbl.setStyleSheet("font-size: 12px; color: #AAAAAA;")
+            status_lbl.setStyleSheet(f"font-size: 12px; color: {tk['subtext']};")
             _updater.check_app_update()
 
         upd_btn.clicked.connect(_do_check)
+        open_rel_btn.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(release_url_holder[0]))
+        )
 
         btn_row = QHBoxLayout()
         btn_row.addStretch()
         btn_row.addWidget(upd_btn)
+        btn_row.addWidget(open_rel_btn)
         btn_row.addWidget(close_btn)
         btn_row.addStretch()
 
         layout = QVBoxLayout()
-        layout.setContentsMargins(35, 20, 35, 15)
+        layout.setContentsMargins(32, 20, 32, 16)
         layout.setSpacing(10)
         layout.addWidget(logo)
         layout.addWidget(name_lbl)
@@ -718,8 +950,9 @@ class MainWindow(QMainWindow):
         layout.addWidget(desc_lbl)
         layout.addWidget(deps_title)
         layout.addWidget(deps_lbl)
+        layout.addWidget(ffmpeg_lbl)
         layout.addWidget(tg_link)
-        layout.addSpacing(10)
+        layout.addSpacing(8)
         layout.addWidget(status_lbl)
         layout.addStretch()
         layout.addLayout(btn_row)
@@ -733,6 +966,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         if self._quitting:
+            self._stop_parse_thread()
             event.accept()
             return
         if self._config.get_minimize_to_tray():
@@ -754,7 +988,8 @@ class MainWindow(QMainWindow):
             )
             if reply == QMessageBox.StandardButton.Yes:
                 self._thread.stop()
-                self._thread.wait()
+                self._thread.wait(3000)
+                self._stop_parse_thread()
                 if event:
                     event.accept()
                 else:
@@ -763,6 +998,7 @@ class MainWindow(QMainWindow):
                 if event:
                     event.ignore()
         else:
+            self._stop_parse_thread()
             if event:
                 event.accept()
             else:
@@ -772,5 +1008,6 @@ class MainWindow(QMainWindow):
         self._quitting = True
         if self._thread and self._thread.isRunning():
             self._thread.stop()
-            self._thread.wait()
+            self._thread.wait(3000)
+        self._stop_parse_thread()
         self._app.quit()

@@ -2,6 +2,7 @@ import urllib.request
 import yt_dlp
 from PyQt6.QtCore import QThread, pyqtSignal
 
+from utils.helpers import get_ssl_context
 from utils.i18n import t
 
 
@@ -24,27 +25,46 @@ class FormatParser(QThread):
         self.url = url
 
     def run(self) -> None:
-        opts = {"quiet": True, "no_warnings": True, "skip_download": True}
+        opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "skip_download": True,
+            "noplaylist": True,
+        }
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(self.url, download=False)
+
+            if self.isInterruptionRequested():
+                return
+
+            if info and "entries" in info and not info.get("formats"):
+                entries = [e for e in (info.get("entries") or []) if e]
+                info = entries[0] if entries else None
+
+            if not info:
+                raise ValueError(t("fmt_unknown"))
 
             formats = self._parse_formats(info)
 
             thumbnail_url: str = info.get("thumbnail") or ""
             thumbnail_bytes: bytes = _fetch_thumbnail(thumbnail_url)
 
+            if self.isInterruptionRequested():
+                return
+
             meta = {
                 "title":           info.get("title") or t("fmt_unknown"),
                 "duration":        info.get("duration") or 0,
-                "uploader":        info.get("uploader", ""),
+                "uploader":        info.get("uploader") or "",
                 "thumbnail_url":   thumbnail_url,
                 "thumbnail_bytes": thumbnail_bytes,
             }
             self.formats_ready.emit(formats, meta)
 
         except Exception as exc:
-            self.error.emit(str(exc))
+            if not self.isInterruptionRequested():
+                self.error.emit(str(exc))
 
     # ------------------------------------------------------------------
 
@@ -91,14 +111,18 @@ class FormatParser(QThread):
                 ext    = (fmt.get("ext") or "?").upper()
                 size   = _fmt_size(fmt.get("filesize") or fmt.get("filesize_approx"))
                 result.append({
-                    "label":     f"  {height}p ({ext}, {size})",
-                    "fmt_str":   str(fmt.get("format_id")),
-                    "has_video": True,
-                    "has_audio": True,
-                    "height":    height,
+                    "label":        f"  {height}p ({ext}, {size})",
+                    "fmt_str":      str(fmt.get("format_id")),
+                    "merge_format": None,
+                    "has_video":    True,
+                    "has_audio":    True,
+                    "height":       height,
                 })
 
-        sorted_video = sorted(video_by_key.items(), key=lambda x: -x[0][0])
+        sorted_video = sorted(
+            video_by_key.items(),
+            key=lambda x: (-x[0][0], -(x[1].get("tbr") or 0)),
+        )
         if sorted_video:
             result.append({"label": t("fmt_video"), "separator": True})
             for (height, cf), fmt in sorted_video:
@@ -106,11 +130,12 @@ class FormatParser(QThread):
                 size = _fmt_size(fmt.get("filesize") or fmt.get("filesize_approx"))
                 fid  = str(fmt.get("format_id"))
                 result.append({
-                    "label":     f"  {height}p — {cf} ({ext}, {size})",
-                    "fmt_str":   f"{fid}+bestaudio/best",
-                    "has_video": True,
-                    "has_audio": False,
-                    "height":    height,
+                    "label":        f"  {height}p — {cf} ({ext}, {size})",
+                    "fmt_str":      f"{fid}+bestaudio/best",
+                    "merge_format": "mkv",
+                    "has_video":    True,
+                    "has_audio":    False,
+                    "height":       height,
                 })
 
         sorted_audio = sorted(
@@ -123,12 +148,24 @@ class FormatParser(QThread):
                 ext  = (fmt.get("ext") or "?").upper()
                 size = _fmt_size(fmt.get("filesize") or fmt.get("filesize_approx"))
                 result.append({
-                    "label":     f"{t('fmt_audio_prefix')} {af} {abr:.0f} kbps ({ext}, {size})",
-                    "fmt_str":   str(fmt.get("format_id")),
-                    "has_video": False,
-                    "has_audio": True,
-                    "height":    None,
+                    "label":        f"{t('fmt_audio_prefix')} {af} {abr:.0f} kbps ({ext}, {size})",
+                    "fmt_str":      str(fmt.get("format_id")),
+                    "merge_format": None,
+                    "has_video":    False,
+                    "has_audio":    True,
+                    "height":       None,
                 })
+
+        if not result and info.get("url"):
+            ext = (info.get("ext") or "mp4").upper()
+            result.append({
+                "label":        f"  {t('preset_best_mp4')} ({ext})",
+                "fmt_str":      "best",
+                "merge_format": None,
+                "has_video":    True,
+                "has_audio":    True,
+                "height":       info.get("height") or 0,
+            })
 
         return result
 
@@ -140,7 +177,7 @@ def _fetch_thumbnail(url: str) -> bytes:
         return b""
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=8) as resp:
+        with urllib.request.urlopen(req, timeout=8, context=get_ssl_context()) as resp:
             return resp.read()
     except Exception:
         return b""
